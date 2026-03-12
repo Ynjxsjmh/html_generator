@@ -186,7 +186,29 @@ def epub_to_html(epub_path, html_path):
         book_content += f'<a href="#toc_{item_id}">↩</a>'
         book_content += soup.prettify()
 
-    html_content = css_content + toc_style + toc_sidebar + toc_top + '\n' + book_content + '\n' + js_content + toc_script
+    # Build a complete HTML document and declare UTF-8 early.
+    # Many mobile browsers/viewers rely on an early `<meta charset>` (within the first ~1KB)
+    # when opening local files; without it, Chinese text may appear garbled.
+    html_content = (
+        "<!DOCTYPE html>\n"
+        "<html>\n"
+        "<head>\n"
+        "<meta charset=\"utf-8\"/>\n"
+        "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"/>\n"
+        + css_content
+        + toc_style
+        + "\n</head>\n"
+        "<body>\n"
+        + toc_sidebar
+        + toc_top
+        + "\n"
+        + book_content
+        + "\n"
+        + js_content
+        + toc_script
+        + "\n</body>\n"
+        "</html>\n"
+    )
 
     soup = BeautifulSoup(html_content, "html.parser")
     body = soup.find("body")
