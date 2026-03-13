@@ -171,6 +171,27 @@ def epub_to_html(epub_path, html_path):
     toc_top = f'\n<div id="et-toc-top">\n{book_toc}\n</div>\n'
     toc_script = f'\n<script id="{TOC_SCRIPT_ID}">\n{toc_sidebar_js}\n</script>\n'
 
+    # Responsive media: prevent a wide cover image (or any image) from expanding the page width on mobile.
+    # Use `!important` to override EPUB-provided CSS when necessary.
+    responsive_style = (
+        '\n<style id="et-responsive-style">\n'
+        'html, body { max-width: 100% !important; overflow-x: hidden !important; }\n'
+        '*, *::before, *::after { box-sizing: border-box; }\n'
+        # Many EPUB styles set images to `display: inline` and wrap them in indented paragraphs.
+        # That combination can shift the first (and only) line box to the right and create
+        # a small horizontal overflow (desktop can scroll sideways; cover looks misaligned).
+        'img { display: block !important; max-width: 100% !important; height: auto !important; margin-left: auto !important; margin-right: auto !important; }\n'
+        'svg, video, canvas, iframe, embed, object { max-width: 100% !important; }\n'
+        'pre { max-width: 100%; overflow-x: auto; }\n'
+        'table { max-width: 100%; }\n'
+        'p { overflow-wrap: anywhere !important; word-break: break-word !important; }\n'
+        'p a { overflow-wrap: anywhere !important; word-break: break-all !important; }\n'
+        '@media (max-width: 768px) {\n'
+        '  .et-epub-body { margin-left: 0 !important; margin-right: 0 !important; }\n'
+        '}\n'
+        '</style>\n'
+    )
+
     book_content = ""
     for item_id, linear in book.spine:
         item = book.get_item_with_id(item_id) # 这里基本都是一章一章的，但是一章还可能会有子章节，目录怎么定位到子章节呢
@@ -184,7 +205,40 @@ def epub_to_html(epub_path, html_path):
         # 添加目录锚点
         book_content += f'<a id="{item_id}" href="#{item_id}">#</a>'
         book_content += f'<a href="#toc_{item_id}">↩</a>'
-        book_content += soup.prettify()
+
+        # Avoid nested `<body>` tags in the final single-document HTML.
+        # Some EPUBs return a full `<body ...>...</body>` snippet here. We keep the
+        # original body attributes (class/style/lang/...) by transferring them onto
+        # a wrapper `<div>`.
+        if soup.body is not None:
+            wrapper = soup.new_tag("div")
+            try:
+                wrapper.attrs = dict(soup.body.attrs)
+            except Exception:
+                pass
+
+            # Mark this as a section wrapper so we can normalize mobile layout via CSS.
+            try:
+                existing_class = wrapper.get("class")
+                if existing_class is None:
+                    wrapper["class"] = ["et-epub-body"]
+                else:
+                    # BeautifulSoup stores `class` as a list, but be defensive.
+                    if isinstance(existing_class, str):
+                        existing_list = [existing_class]
+                    else:
+                        existing_list = list(existing_class)
+                    if "et-epub-body" not in existing_list:
+                        existing_list.append("et-epub-body")
+                    wrapper["class"] = existing_list
+            except Exception:
+                pass
+
+            for child in list(soup.body.contents):
+                wrapper.append(child.extract())
+            book_content += str(wrapper)
+        else:
+            book_content += soup.prettify()
 
     # Build a complete HTML document and declare UTF-8 early.
     # Many mobile browsers/viewers rely on an early `<meta charset>` (within the first ~1KB)
@@ -196,6 +250,7 @@ def epub_to_html(epub_path, html_path):
         "<meta charset=\"utf-8\"/>\n"
         "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"/>\n"
         + css_content
+        + responsive_style
         + toc_style
         + "\n</head>\n"
         "<body>\n"

@@ -72,10 +72,29 @@
         var activeTocId = null;
         var rafPending = false;
 
+        // Performance: index sidebar links by href to avoid scanning the DOM on every scroll.
+        var sidebarHrefIndex = null; // { '#chapter001': <a>, ... }
+        var activeSidebarLink = null;
+
         function clamp(n, lo, hi) {
             if (n < lo) return lo;
             if (n > hi) return hi;
             return n;
+        }
+
+        function isNarrowScreen() {
+            try {
+                if (window.matchMedia) {
+                    return window.matchMedia('(max-width: 768px)').matches;
+                }
+            } catch (e) {
+                // ignore
+            }
+            try {
+                return (window.innerWidth || 0) <= 768;
+            } catch (e2) {
+                return false;
+            }
         }
 
         function raf(cb) {
@@ -121,6 +140,14 @@
         }
 
         function scheduleActiveUpdate() {
+            // If the sidebar TOC is hidden (collapsed), there is nothing visible to sync.
+            // Skipping work here avoids scroll-jank on mobile.
+            try {
+                if (sidebar.getAttribute('data-et-toc-state') === 'collapsed') return;
+            } catch (e0) {
+                // ignore
+            }
+
             if (rafPending) return;
             rafPending = true;
             raf(function () {
@@ -150,6 +177,31 @@
 
         function applyBodyOffset() {
             if (!document.body) return;
+
+            // Mobile/narrow screens: keep content full-width.
+            // The sidebar stays `position: fixed` and overlays when expanded.
+            if (isNarrowScreen()) {
+                var collapsed = sidebar.getAttribute('data-et-toc-state') === 'collapsed';
+                if (collapsed) {
+                    var sideN = sidebar.getAttribute('data-et-toc-side') || 'left';
+                    var wN = getSidebarWidthPx();
+                    // Add 1px safety to avoid the sidebar border sitting on top of the first glyph.
+                    var padN = wN + 1;
+                    if (sideN === 'right') {
+                        document.body.style.marginRight = 'calc(' + baseMR + ' + ' + padN + 'px)';
+                        document.body.style.marginLeft = baseML;
+                    } else {
+                        document.body.style.marginLeft = 'calc(' + baseML + ' + ' + padN + 'px)';
+                        document.body.style.marginRight = baseMR;
+                    }
+                    return;
+                }
+
+                document.body.style.marginLeft = baseML;
+                document.body.style.marginRight = baseMR;
+                return;
+            }
+
             var side = sidebar.getAttribute('data-et-toc-side') || 'left';
             var w = getSidebarWidthPx();
             if (side === 'right') {
@@ -286,9 +338,31 @@
             }
 
             sidebarBody.appendChild(clone);
+
+            // Build href index for fast lookups while scrolling.
+            try {
+                sidebarHrefIndex = Object.create(null);
+                var idxLinks = clone.querySelectorAll('a[href]');
+                for (var k = 0; k < idxLinks.length; k++) {
+                    var href = idxLinks[k].getAttribute('href');
+                    if (href && !sidebarHrefIndex[href]) sidebarHrefIndex[href] = idxLinks[k];
+                }
+            } catch (eIdx) {
+                sidebarHrefIndex = null;
+            }
         }
 
         function clearActive() {
+            if (activeSidebarLink) {
+                try {
+                    activeSidebarLink.classList.remove('et-toc-active');
+                } catch (e0) {
+                    // ignore
+                }
+                activeSidebarLink = null;
+                return;
+            }
+
             if (!sidebarBody) return;
             var prev = sidebarBody.querySelectorAll('a.et-toc-active');
             for (var i = 0; i < prev.length; i++) {
@@ -298,6 +372,7 @@
 
         function findSidebarLinkByHref(href) {
             if (!sidebarBody || !href) return null;
+            if (sidebarHrefIndex && sidebarHrefIndex[href]) return sidebarHrefIndex[href];
             var links = sidebarBody.querySelectorAll('a[href]');
             for (var i = 0; i < links.length; i++) {
                 if (links[i].getAttribute('href') === href) return links[i];
@@ -316,8 +391,15 @@
             var link = findSidebarLinkByHref(href);
             if (!link) return;
 
-            clearActive();
-            link.classList.add('et-toc-active');
+            if (activeSidebarLink && activeSidebarLink !== link) {
+                clearActive();
+            }
+            activeSidebarLink = link;
+            try {
+                link.classList.add('et-toc-active');
+            } catch (eAdd) {
+                // ignore
+            }
             try {
                 link.scrollIntoView({ block: 'nearest' });
             } catch (e) {
@@ -326,6 +408,14 @@
         }
 
         function updateActiveFromScroll() {
+            // Avoid doing work while the sidebar is collapsed (typical on mobile).
+            // We'll resync when the user expands the sidebar.
+            try {
+                if (sidebar.getAttribute('data-et-toc-state') === 'collapsed') return;
+            } catch (eCollapsed) {
+                // ignore
+            }
+
             ensureSidebarToc();
             ensureTocIndex();
             if (!tocIndex || !tocIndex.length) return;
@@ -399,12 +489,19 @@
 
         // Keep the active TOC item in sync with reading position.
         addWindowListener('scroll', scheduleActiveUpdate);
-        addWindowListener('resize', function () { markTocDirty(); scheduleActiveUpdate(); });
+        addWindowListener('resize', function () { applyBodyOffset(); markTocDirty(); scheduleActiveUpdate(); });
         addWindowListener('load', function () { markTocDirty(); scheduleActiveUpdate(); });
 
         // Init
         setSide(sidebar.getAttribute('data-et-toc-side') || 'left');
-        setCollapsed((sidebar.getAttribute('data-et-toc-state') || 'expanded') === 'collapsed');
+
+        var initialState = sidebar.getAttribute('data-et-toc-state') || 'expanded';
+        var initialCollapsed = (initialState === 'collapsed');
+        // Default to collapsed on narrow/mobile screens to avoid a squeezed reading area.
+        if (!initialCollapsed && isNarrowScreen()) {
+            initialCollapsed = true;
+        }
+        setCollapsed(initialCollapsed);
         if (highlightBtn) {
             var initialEnabled = window.etHighlightEnabled !== false;
             highlightBtn.setAttribute('data-et-highlight-enabled', initialEnabled ? 'true' : 'false');
