@@ -82,19 +82,39 @@
             return n;
         }
 
-        function isNarrowScreen() {
+        function isTouchLikeDevice() {
             try {
                 if (window.matchMedia) {
-                    return window.matchMedia('(max-width: 768px)').matches;
+                    if (window.matchMedia('(pointer: coarse)').matches) return true;
+                    if (window.matchMedia('(hover: none)').matches) return true;
                 }
             } catch (e) {
                 // ignore
             }
             try {
-                return (window.innerWidth || 0) <= 768;
+                if (navigator && typeof navigator.maxTouchPoints === 'number') {
+                    return navigator.maxTouchPoints > 0;
+                }
             } catch (e2) {
+                // ignore
+            }
+            try {
+                return ('ontouchstart' in window);
+            } catch (e3) {
                 return false;
             }
+        }
+
+        // Mobile overlay mode should only apply to phone-like (narrow) *touch* screens.
+        // Do NOT apply it to narrow desktop windows, otherwise the sidebar will overlap content.
+        function isMobileOverlayMode() {
+            var w = 0;
+            try {
+                w = (window.innerWidth || 0);
+            } catch (e) {
+                w = 0;
+            }
+            return w <= 768 && isTouchLikeDevice();
         }
 
         function raf(cb) {
@@ -180,7 +200,7 @@
 
             // Mobile/narrow screens: keep content full-width.
             // The sidebar stays `position: fixed` and overlays when expanded.
-            if (isNarrowScreen()) {
+            if (isMobileOverlayMode()) {
                 var collapsed = sidebar.getAttribute('data-et-toc-state') === 'collapsed';
                 if (collapsed) {
                     var sideN = sidebar.getAttribute('data-et-toc-side') || 'left';
@@ -498,7 +518,7 @@
         var initialState = sidebar.getAttribute('data-et-toc-state') || 'expanded';
         var initialCollapsed = (initialState === 'collapsed');
         // Default to collapsed on narrow/mobile screens to avoid a squeezed reading area.
-        if (!initialCollapsed && isNarrowScreen()) {
+        if (!initialCollapsed && isMobileOverlayMode()) {
             initialCollapsed = true;
         }
         setCollapsed(initialCollapsed);
