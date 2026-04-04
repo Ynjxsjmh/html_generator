@@ -7,6 +7,7 @@ from ebooklib import epub
 from bs4 import BeautifulSoup
 
 from et_pair_highlight import inject_et_pair_highlight
+from et_reader_settings import inject_et_reader_settings
 from et_sentence_align import align_et_pairs_in_soup
 from et_toc_sidebar import (
     TOC_SCRIPT_ID,
@@ -323,6 +324,9 @@ def epub_to_html(epub_path, html_path):
         except Exception as exc:
             print(f"Sentence alignment skipped: {exc}")
     html_content = soup.prettify()
+
+    # Inject reading settings UI (theme, font size, line height).
+    html_content = inject_et_reader_settings(html_content)
 
     # Enable click-to-highlight for `.et-src/.et-tr` pairs (shared `et-pair-xxx` class).
     html_content = inject_et_pair_highlight(html_content)
