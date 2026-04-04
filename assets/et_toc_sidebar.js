@@ -92,22 +92,98 @@
             }
         }
 
-        // Capture base margins so we can offset without destroying the ebook CSS spacing.
-        var baseML = '0px';
-        var baseMR = '0px';
+        // Reserve space for the fixed TOC sidebar using *padding* (not margins).
+        // Using body margins here can create horizontal overflow/clipping when the reader column is centered.
+        // Keep the original inline paddings so overlay mode can restore the ebook's defaults.
+        var bodyInlinePL = '';
+        var bodyInlinePR = '';
         try {
             if (document.body) {
-                var cs = window.getComputedStyle(document.body);
-                baseML = cs.marginLeft || '0px';
-                baseMR = cs.marginRight || '0px';
+                bodyInlinePL = document.body.style.paddingLeft || '';
+                bodyInlinePR = document.body.style.paddingRight || '';
             }
-        } catch (e) {
+        } catch (eInlinePad) {
             // ignore
         }
 
-        var tocIndex = null; // [{ tocId, top }]
+        var basePL = '0px';
+        var basePR = '0px';
+        var basePaddingDirty = true;
+
+        function refreshBaseBodyPadding() {
+            if (!document.body) return;
+            basePaddingDirty = false;
+
+            var oldPL = '';
+            var oldPR = '';
+            try {
+                oldPL = document.body.style.paddingLeft || '';
+                oldPR = document.body.style.paddingRight || '';
+                // Temporarily reset to the ebook's original inline styles so computed values reflect the base CSS.
+                document.body.style.paddingLeft = bodyInlinePL;
+                document.body.style.paddingRight = bodyInlinePR;
+            } catch (eResetPad) {
+                // ignore
+            }
+
+            try {
+                var cs0 = window.getComputedStyle(document.body);
+                basePL = cs0.paddingLeft || '0px';
+                basePR = cs0.paddingRight || '0px';
+            } catch (ePad) {
+                basePL = '0px';
+                basePR = '0px';
+            }
+
+            try {
+                document.body.style.paddingLeft = oldPL;
+                document.body.style.paddingRight = oldPR;
+            } catch (eRestorePad) {
+                // ignore
+            }
+        }
+
+        // Overlay mode should only apply to phone-like (narrow) *touch* screens.
+        // Do NOT apply it to narrow desktop windows, otherwise the sidebar will overlap content.
+        function isTouchLikeDevice() {
+            try {
+                if (window.matchMedia) {
+                    if (window.matchMedia('(pointer: coarse)').matches) return true;
+                    if (window.matchMedia('(hover: none)').matches) return true;
+                }
+            } catch (e0) {
+                // ignore
+            }
+            try {
+                if (navigator && typeof navigator.maxTouchPoints === 'number') {
+                    return navigator.maxTouchPoints > 0;
+                }
+            } catch (e1) {
+                // ignore
+            }
+            try {
+                return ('ontouchstart' in window);
+            } catch (e2) {
+                return false;
+            }
+        }
+
+        function isOverlayMode() {
+            var w = 0;
+            try {
+                w = (window.innerWidth || 0);
+            } catch (eW) {
+                w = 0;
+            }
+            return w <= 768 && isTouchLikeDevice();
+        }
+
+        var tocIndex = null; // [{ tocId, href, top }]
+        var tocIdToHref = null; // { tocId: href }
         var tocDirty = true;
         var activeTocId = null;
+        var activeSidebarLink = null;
+        var sidebarHrefMap = null; // { href: <a> }
         var rafPending = false;
 
         // Restore persisted state (do not write back during init).
@@ -124,49 +200,30 @@
             window.etHighlightEnabled = savedHighlight;
         }
 
-        // Performance: index sidebar links by href to avoid scanning the DOM on every scroll.
-        var sidebarHrefIndex = null; // { '#chapter001': <a>, ... }
-        var activeSidebarLink = null;
+        function setCollapseButtonLabel(collapsed) {
+            if (!collapseBtn) return;
+            // Match the html_generator implementation: keep the label intact and
+            // let the narrow collapsed width naturally wrap CJK text (e.g. "目录" -> "目/录").
+            collapseBtn.textContent = collapsed ? '目录' : '收起';
+        }
+
+        function isHighlightEnabled() {
+            if (!highlightBtn) return true;
+            return highlightBtn.getAttribute('data-et-highlight-enabled') !== 'false';
+        }
+
+        function setHighlightButtonLabel() {
+            if (!highlightBtn) return;
+            var enabled = isHighlightEnabled();
+            var label = enabled ? '禁用' : '启用';
+            // Same as collapse button: rely on wrapping instead of injecting '\n'.
+            highlightBtn.textContent = label;
+        }
 
         function clamp(n, lo, hi) {
             if (n < lo) return lo;
             if (n > hi) return hi;
             return n;
-        }
-
-        function isTouchLikeDevice() {
-            try {
-                if (window.matchMedia) {
-                    if (window.matchMedia('(pointer: coarse)').matches) return true;
-                    if (window.matchMedia('(hover: none)').matches) return true;
-                }
-            } catch (e) {
-                // ignore
-            }
-            try {
-                if (navigator && typeof navigator.maxTouchPoints === 'number') {
-                    return navigator.maxTouchPoints > 0;
-                }
-            } catch (e2) {
-                // ignore
-            }
-            try {
-                return ('ontouchstart' in window);
-            } catch (e3) {
-                return false;
-            }
-        }
-
-        // Mobile overlay mode should only apply to phone-like (narrow) *touch* screens.
-        // Do NOT apply it to narrow desktop windows, otherwise the sidebar will overlap content.
-        function isMobileOverlayMode() {
-            var w = 0;
-            try {
-                w = (window.innerWidth || 0);
-            } catch (e) {
-                w = 0;
-            }
-            return w <= 768 && isTouchLikeDevice();
         }
 
         function raf(cb) {
@@ -181,6 +238,7 @@
         function rebuildTocIndex() {
             tocDirty = false;
             tocIndex = [];
+            tocIdToHref = Object.create(null);
 
             var top = document.getElementById(TOP_ID);
             if (!top) return;
@@ -201,7 +259,8 @@
                 } catch (e2) {
                     topPx = 0;
                 }
-                tocIndex.push({ tocId: tocId, top: topPx });
+                tocIdToHref[tocId] = href;
+                tocIndex.push({ tocId: tocId, href: href, top: topPx });
             }
 
             tocIndex.sort(function (x, y) { return x.top - y.top; });
@@ -250,45 +309,78 @@
         function applyBodyOffset() {
             if (!document.body) return;
 
-            // Mobile/narrow screens: keep content full-width.
-            // The sidebar stays `position: fixed` and overlays when expanded.
-            if (isMobileOverlayMode()) {
-                var collapsed = sidebar.getAttribute('data-et-toc-state') === 'collapsed';
-                if (collapsed) {
-                    var sideN = sidebar.getAttribute('data-et-toc-side') || 'left';
-                    var wN = getSidebarWidthPx();
-                    // Add 1px safety to avoid the sidebar border sitting on top of the first glyph.
-                    var padN = wN + 1;
-                    if (sideN === 'right') {
-                        document.body.style.marginRight = 'calc(' + baseMR + ' + ' + padN + 'px)';
-                        document.body.style.marginLeft = baseML;
-                    } else {
-                        document.body.style.marginLeft = 'calc(' + baseML + ' + ' + padN + 'px)';
-                        document.body.style.marginRight = baseMR;
-                    }
-                    return;
+            if (basePaddingDirty) refreshBaseBodyPadding();
+
+            // On mobile devices, let the TOC overlay.
+            // When *collapsed* in overlay mode, reserve a tiny gutter so the header buttons
+            // don't cover the first characters of the text.
+            if (isOverlayMode()) {
+                try {
+                    sidebar.setAttribute('data-et-toc-overlay', '1');
+                } catch (eOA) {
+                    // ignore
                 }
 
-                document.body.style.marginLeft = baseML;
-                document.body.style.marginRight = baseMR;
+                var oSide = sidebar.getAttribute('data-et-toc-side') || 'left';
+                var oCollapsed = sidebar.getAttribute('data-et-toc-state') === 'collapsed';
+
+                try {
+                    if (oCollapsed) {
+                        if (oSide === 'right') {
+                            document.body.style.setProperty(
+                                'padding-right',
+                                'calc(' + basePR + ' + ' + COLLAPSED_WIDTH + 'px)',
+                                'important'
+                            );
+                            document.body.style.setProperty('padding-left', bodyInlinePL, '');
+                        } else {
+                            document.body.style.setProperty(
+                                'padding-left',
+                                'calc(' + basePL + ' + ' + COLLAPSED_WIDTH + 'px)',
+                                'important'
+                            );
+                            document.body.style.setProperty('padding-right', bodyInlinePR, '');
+                        }
+                    } else {
+                        document.body.style.setProperty('padding-left', bodyInlinePL, '');
+                        document.body.style.setProperty('padding-right', bodyInlinePR, '');
+                    }
+                } catch (ePad0) {
+                    // ignore
+                }
                 return;
+            }
+
+            try {
+                sidebar.removeAttribute('data-et-toc-overlay');
+            } catch (eOR) {
+                // ignore
             }
 
             var side = sidebar.getAttribute('data-et-toc-side') || 'left';
             var w = getSidebarWidthPx();
-            if (side === 'right') {
-                document.body.style.marginRight = 'calc(' + baseMR + ' + ' + w + 'px)';
-                document.body.style.marginLeft = baseML;
-            } else {
-                document.body.style.marginLeft = 'calc(' + baseML + ' + ' + w + 'px)';
-                document.body.style.marginRight = baseMR;
+            try {
+                if (side === 'right') {
+                    document.body.style.setProperty('padding-right', 'calc(' + basePR + ' + ' + w + 'px)', 'important');
+                    document.body.style.setProperty('padding-left', basePL, 'important');
+                } else {
+                    document.body.style.setProperty('padding-left', 'calc(' + basePL + ' + ' + w + 'px)', 'important');
+                    document.body.style.setProperty('padding-right', basePR, 'important');
+                }
+            } catch (ePad1) {
+                // ignore
             }
         }
 
         function setCollapsed(collapsed) {
             sidebar.setAttribute('data-et-toc-state', collapsed ? 'collapsed' : 'expanded');
-            if (collapseBtn) collapseBtn.textContent = collapsed ? '目录' : '收起';
+            setCollapseButtonLabel(collapsed);
+            setHighlightButtonLabel();
+            // Hide the side-switch button in collapsed state (compact rail).
+            // Use inline style to win over any ebook CSS.
+            if (sideBtn) sideBtn.style.display = collapsed ? 'none' : '';
             applyBodyOffset();
+            if (!collapsed) ensureSidebarToc();
             markTocDirty();
             scheduleActiveUpdate();
         }
@@ -379,6 +471,9 @@
             if (sidebarBody.getAttribute('data-et-built') === '1') return;
             sidebarBody.setAttribute('data-et-built', '1');
 
+            sidebarHrefMap = Object.create(null);
+            activeSidebarLink = null;
+
             var top = document.getElementById(TOP_ID);
             var sourceList = top ? top.querySelector('ul') : null;
             if (!sourceList) {
@@ -399,6 +494,9 @@
                 }
                 var txt = normalizeText(a.textContent);
                 if (txt) a.setAttribute('title', txt);
+
+                var href = a.getAttribute('href') || '';
+                if (href) sidebarHrefMap[href] = a;
             }
 
             // Strip inline styles on the cloned tree to avoid odd layout in the sidebar.
@@ -413,41 +511,22 @@
             }
 
             sidebarBody.appendChild(clone);
-
-            // Build href index for fast lookups while scrolling.
-            try {
-                sidebarHrefIndex = Object.create(null);
-                var idxLinks = clone.querySelectorAll('a[href]');
-                for (var k = 0; k < idxLinks.length; k++) {
-                    var href = idxLinks[k].getAttribute('href');
-                    if (href && !sidebarHrefIndex[href]) sidebarHrefIndex[href] = idxLinks[k];
-                }
-            } catch (eIdx) {
-                sidebarHrefIndex = null;
-            }
         }
 
         function clearActive() {
             if (activeSidebarLink) {
                 try {
                     activeSidebarLink.classList.remove('et-toc-active');
-                } catch (e0) {
+                } catch (eR) {
                     // ignore
                 }
-                activeSidebarLink = null;
-                return;
             }
-
-            if (!sidebarBody) return;
-            var prev = sidebarBody.querySelectorAll('a.et-toc-active');
-            for (var i = 0; i < prev.length; i++) {
-                prev[i].classList.remove('et-toc-active');
-            }
+            activeSidebarLink = null;
         }
 
         function findSidebarLinkByHref(href) {
             if (!sidebarBody || !href) return null;
-            if (sidebarHrefIndex && sidebarHrefIndex[href]) return sidebarHrefIndex[href];
+            if (sidebarHrefMap && sidebarHrefMap[href]) return sidebarHrefMap[href];
             var links = sidebarBody.querySelectorAll('a[href]');
             for (var i = 0; i < links.length; i++) {
                 if (links[i].getAttribute('href') === href) return links[i];
@@ -455,26 +534,29 @@
             return null;
         }
 
-        function focusByTocId(tocId) {
-            ensureSidebarToc();
-            if (!tocId) return;
+        function isCollapsed() {
+            try {
+                return sidebar.getAttribute('data-et-toc-state') === 'collapsed';
+            } catch (eC) {
+                return false;
+            }
+        }
 
-            var topLink = document.getElementById(tocId);
-            var href = topLink ? topLink.getAttribute('href') : null;
+        function focusByHref(href) {
+            ensureSidebarToc();
             if (!href) return;
 
             var link = findSidebarLinkByHref(href);
             if (!link) return;
 
             if (activeSidebarLink && activeSidebarLink !== link) {
-                clearActive();
+                try { activeSidebarLink.classList.remove('et-toc-active'); } catch (eA0) { /* ignore */ }
             }
+
+            try { link.classList.add('et-toc-active'); } catch (eA1) { /* ignore */ }
             activeSidebarLink = link;
-            try {
-                link.classList.add('et-toc-active');
-            } catch (eAdd) {
-                // ignore
-            }
+
+            if (isCollapsed()) return;
             try {
                 link.scrollIntoView({ block: 'nearest' });
             } catch (e) {
@@ -482,16 +564,31 @@
             }
         }
 
-        function updateActiveFromScroll() {
-            // Avoid doing work while the sidebar is collapsed (typical on mobile).
-            // We'll resync when the user expands the sidebar.
+        function focusByTocId(tocId) {
+            if (!tocId) return;
+
+            // Always track the latest active TOC id even when collapsed.
+            activeTocId = tocId;
+
+            var href = null;
             try {
-                if (sidebar.getAttribute('data-et-toc-state') === 'collapsed') return;
-            } catch (eCollapsed) {
-                // ignore
+                if (tocIdToHref && tocIdToHref[tocId]) href = tocIdToHref[tocId];
+            } catch (eH0) {
+                href = null;
             }
 
-            ensureSidebarToc();
+            if (!href) {
+                var topLink = document.getElementById(tocId);
+                href = topLink ? (topLink.getAttribute('href') || null) : null;
+            }
+
+            if (!href) return;
+            if (isCollapsed()) return;
+            focusByHref(href);
+        }
+
+        function updateActiveFromScroll() {
+            if (isCollapsed()) return;
             ensureTocIndex();
             if (!tocIndex || !tocIndex.length) return;
 
@@ -513,7 +610,7 @@
             var tocId = tocIndex[idx].tocId;
             if (!tocId || tocId === activeTocId) return;
             activeTocId = tocId;
-            focusByTocId(tocId);
+            focusByHref(tocIndex[idx].href);
         }
 
         // Button wiring
@@ -536,7 +633,7 @@
                 var enabled = highlightBtn.getAttribute('data-et-highlight-enabled') !== 'false';
                 enabled = !enabled;
                 highlightBtn.setAttribute('data-et-highlight-enabled', enabled ? 'true' : 'false');
-                highlightBtn.textContent = enabled ? '禁用' : '启用';
+                setHighlightButtonLabel();
                 // Set global flag for highlight functionality
                 window.etHighlightEnabled = enabled;
                 safeSet(KEY_PAIR_HIGHLIGHT, enabled ? 'true' : 'false');
@@ -565,8 +662,8 @@
 
         // Keep the active TOC item in sync with reading position.
         addWindowListener('scroll', scheduleActiveUpdate);
-        addWindowListener('resize', function () { applyBodyOffset(); markTocDirty(); scheduleActiveUpdate(); });
-        addWindowListener('load', function () { markTocDirty(); scheduleActiveUpdate(); });
+        addWindowListener('resize', function () { basePaddingDirty = true; markTocDirty(); applyBodyOffset(); scheduleActiveUpdate(); });
+        addWindowListener('load', function () { basePaddingDirty = true; markTocDirty(); applyBodyOffset(); scheduleActiveUpdate(); });
 
         // Init
         if (savedWidth != null && isFinite(savedWidth)) {
@@ -580,19 +677,17 @@
 
         var initialState = savedState || sidebar.getAttribute('data-et-toc-state') || 'expanded';
         var initialCollapsed = (initialState === 'collapsed');
-        // Default to collapsed on narrow/mobile screens to avoid a squeezed reading area.
-        // Only apply this heuristic when there is no persisted user preference.
-        if (!savedState && !initialCollapsed && isMobileOverlayMode()) {
-            initialCollapsed = true;
-        }
+        if (!savedState && !initialCollapsed && isOverlayMode()) initialCollapsed = true;
         setCollapsed(initialCollapsed);
+
         if (highlightBtn) {
             var initialEnabled = (savedHighlight !== null) ? savedHighlight : (window.etHighlightEnabled !== false);
             window.etHighlightEnabled = initialEnabled;
             highlightBtn.setAttribute('data-et-highlight-enabled', initialEnabled ? 'true' : 'false');
-            highlightBtn.textContent = initialEnabled ? '禁用' : '启用';
+            setHighlightButtonLabel();
         }
-        ensureSidebarToc();
+
+        if (!isCollapsed()) ensureSidebarToc();
         onHash();
         // Initial highlight.
         scheduleActiveUpdate();
