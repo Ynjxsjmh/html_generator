@@ -10,6 +10,44 @@
     var COLLAPSED_WIDTH = 34;
     var MIN_WIDTH = 180;
 
+    // Persisted UI state (localStorage)
+    var KEY_TOC_WIDTH = 'et-toc-width';
+    var KEY_TOC_SIDE = 'et-toc-side';
+    var KEY_TOC_STATE = 'et-toc-state';
+    var KEY_PAIR_HIGHLIGHT = 'et-pair-highlight-enabled';
+
+    function safeGet(key) {
+        try {
+            return window.localStorage ? window.localStorage.getItem(key) : null;
+        } catch (e) {
+            return null;
+        }
+    }
+
+    function safeSet(key, value) {
+        try {
+            if (window.localStorage) window.localStorage.setItem(key, String(value));
+        } catch (e) {
+            // ignore
+        }
+    }
+
+    function readNumber(key) {
+        var raw = safeGet(key);
+        if (!raw) return null;
+        var n = Number(raw);
+        return isFinite(n) ? n : null;
+    }
+
+    function readBool(key) {
+        var raw = safeGet(key);
+        if (raw === null || raw === undefined) return null;
+        var s = String(raw).toLowerCase();
+        if (s === '1' || s === 'true' || s === 'yes' || s === 'on') return true;
+        if (s === '0' || s === 'false' || s === 'no' || s === 'off') return false;
+        return null;
+    }
+
     function onReady(fn) {
         if (document.readyState === 'loading') {
             document.addEventListener('DOMContentLoaded', fn);
@@ -71,6 +109,20 @@
         var tocDirty = true;
         var activeTocId = null;
         var rafPending = false;
+
+        // Restore persisted state (do not write back during init).
+        var savedSide = safeGet(KEY_TOC_SIDE);
+        if (savedSide !== 'left' && savedSide !== 'right') savedSide = null;
+
+        var savedState = safeGet(KEY_TOC_STATE);
+        if (savedState !== 'collapsed' && savedState !== 'expanded') savedState = null;
+
+        var savedWidth = readNumber(KEY_TOC_WIDTH);
+
+        var savedHighlight = readBool(KEY_PAIR_HIGHLIGHT);
+        if (savedHighlight !== null) {
+            window.etHighlightEnabled = savedHighlight;
+        }
 
         // Performance: index sidebar links by href to avoid scanning the DOM on every scroll.
         var sidebarHrefIndex = null; // { '#chapter001': <a>, ... }
@@ -307,6 +359,9 @@
                     // Resizing can cause reflow (line wrap) so rebuild index once after drag.
                     markTocDirty();
                     scheduleActiveUpdate();
+
+                    // Persist width after the user finishes dragging.
+                    safeSet(KEY_TOC_WIDTH, getSidebarWidthPx());
                 }
 
                 try {
@@ -466,12 +521,14 @@
             collapseBtn.addEventListener('click', function () {
                 var collapsed = sidebar.getAttribute('data-et-toc-state') === 'collapsed';
                 setCollapsed(!collapsed);
+                safeSet(KEY_TOC_STATE, sidebar.getAttribute('data-et-toc-state') || (!collapsed ? 'collapsed' : 'expanded'));
             });
         }
         if (sideBtn) {
             sideBtn.addEventListener('click', function () {
                 var side = sidebar.getAttribute('data-et-toc-side') || 'left';
                 setSide(side === 'right' ? 'left' : 'right');
+                safeSet(KEY_TOC_SIDE, sidebar.getAttribute('data-et-toc-side') || (side === 'right' ? 'left' : 'right'));
             });
         }
         if (highlightBtn) {
@@ -481,9 +538,8 @@
                 highlightBtn.setAttribute('data-et-highlight-enabled', enabled ? 'true' : 'false');
                 highlightBtn.textContent = enabled ? '禁用' : '启用';
                 // Set global flag for highlight functionality
-                if (window.etHighlightEnabled !== undefined) {
-                    window.etHighlightEnabled = enabled;
-                }
+                window.etHighlightEnabled = enabled;
+                safeSet(KEY_PAIR_HIGHLIGHT, enabled ? 'true' : 'false');
             });
         }
 
@@ -513,17 +569,26 @@
         addWindowListener('load', function () { markTocDirty(); scheduleActiveUpdate(); });
 
         // Init
-        setSide(sidebar.getAttribute('data-et-toc-side') || 'left');
+        if (savedWidth != null && isFinite(savedWidth)) {
+            var maxW0 = Math.floor((window.innerWidth || 0) * 0.75);
+            if (!maxW0 || maxW0 < MIN_WIDTH) maxW0 = MIN_WIDTH;
+            var w0 = clamp(savedWidth, MIN_WIDTH, maxW0);
+            setSidebarWidthPx(w0);
+        }
 
-        var initialState = sidebar.getAttribute('data-et-toc-state') || 'expanded';
+        setSide(savedSide || sidebar.getAttribute('data-et-toc-side') || 'left');
+
+        var initialState = savedState || sidebar.getAttribute('data-et-toc-state') || 'expanded';
         var initialCollapsed = (initialState === 'collapsed');
         // Default to collapsed on narrow/mobile screens to avoid a squeezed reading area.
-        if (!initialCollapsed && isMobileOverlayMode()) {
+        // Only apply this heuristic when there is no persisted user preference.
+        if (!savedState && !initialCollapsed && isMobileOverlayMode()) {
             initialCollapsed = true;
         }
         setCollapsed(initialCollapsed);
         if (highlightBtn) {
-            var initialEnabled = window.etHighlightEnabled !== false;
+            var initialEnabled = (savedHighlight !== null) ? savedHighlight : (window.etHighlightEnabled !== false);
+            window.etHighlightEnabled = initialEnabled;
             highlightBtn.setAttribute('data-et-highlight-enabled', initialEnabled ? 'true' : 'false');
             highlightBtn.textContent = initialEnabled ? '禁用' : '启用';
         }
