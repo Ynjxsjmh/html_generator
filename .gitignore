@@ -1,3 +1,14 @@
 *.html
+*.htm
+*.xhtml
+*.png
+*.svg
+*.gif
+*.otf
+*.jpg
+*.jpeg
+*.opf
+*.ncx
+*.xml
 *.epub
 __pycache__
