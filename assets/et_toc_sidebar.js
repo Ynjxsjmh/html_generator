@@ -195,6 +195,8 @@
         var activeDragAnchor = null;
         var resizeSessionAnchor = null;
         var resizeSettleTimer = 0;
+        var overlaySessionAnchor = null;
+        var overlaySessionDirty = false;
 
         // Restore persisted state (do not write back during init).
         var savedSide = safeGet(KEY_TOC_SIDE);
@@ -405,7 +407,37 @@
             );
             if (!width) return [24];
 
-            if (isOverlayMode() && !isCollapsed()) return [];
+            var minX = 12;
+            var maxX = Math.max(12, width - 12);
+
+            if (isOverlayMode() && !isCollapsed()) {
+                var overlaySide = sidebar.getAttribute('data-et-toc-side') || 'left';
+                var overlayWidth = getSidebarWidthPx();
+                var visibleLeft = minX;
+                var visibleRight = maxX;
+
+                if (overlaySide === 'right') {
+                    visibleRight = clamp(Math.round(width - overlayWidth - 12), minX, maxX);
+                } else {
+                    visibleLeft = clamp(Math.round(overlayWidth + 12), minX, maxX);
+                }
+
+                if (visibleRight - visibleLeft < 24) return [];
+
+                var overlayXs = [];
+                function pushOverlayX(val) {
+                    for (var oi = 0; oi < overlayXs.length; oi++) {
+                        if (Math.abs(overlayXs[oi] - val) < 2) return;
+                    }
+                    overlayXs.push(val);
+                }
+
+                pushOverlayX(clamp(Math.round(visibleLeft + 12), visibleLeft, visibleRight));
+                pushOverlayX(clamp(Math.round(visibleLeft + 56), visibleLeft, visibleRight));
+                pushOverlayX(clamp(Math.round((visibleLeft + visibleRight) / 2), visibleLeft, visibleRight));
+                pushOverlayX(clamp(Math.round(visibleRight - 20), visibleLeft, visibleRight));
+                return overlayXs;
+            }
 
             var bodyPL = 0;
             var bodyPR = 0;
@@ -418,8 +450,6 @@
                 bodyPR = 0;
             }
 
-            var minX = 12;
-            var maxX = Math.max(12, width - 12);
             var left = clamp(Math.round(bodyPL + 24), minX, maxX);
             var leftWide = clamp(Math.round(bodyPL + 88), minX, maxX);
             var right = clamp(Math.round(width - bodyPR - 24), minX, maxX);
@@ -454,6 +484,18 @@
             return out.length ? out : [8];
         }
 
+        function buildScrollFallbackAnchor(viewportY) {
+            return {
+                node: null,
+                offset: 0,
+                element: null,
+                viewportY: typeof viewportY === 'number' ? viewportY : 0,
+                scrollX: getScrollX(),
+                scrollY: getScrollY(),
+                isScrollFallback: true
+            };
+        }
+
         function buildReadingAnchor(node, offset, element, viewportY) {
             if (!node && !element) return null;
             var anchorElement = element || (node ? (node.nodeType === 1 ? node : node.parentElement) : null);
@@ -462,16 +504,50 @@
                 node: node || null,
                 offset: typeof offset === 'number' ? offset : 0,
                 element: anchorElement || null,
-                viewportY: viewportY
+                viewportY: viewportY,
+                scrollX: getScrollX(),
+                scrollY: getScrollY(),
+                isScrollFallback: false
             };
+        }
+
+        function captureVisibleHashTargetAnchor() {
+            var h = location.hash || '';
+            if (!h || h.charAt(0) !== '#') return null;
+            if (h.indexOf('#toc_') === 0) return null;
+
+            var target = document.getElementById(h.slice(1));
+            if (!target || isIgnoredAnchorElement(target)) return null;
+
+            var rect = null;
+            try {
+                rect = target.getBoundingClientRect();
+            } catch (eHT0) {
+                rect = null;
+            }
+            if (!rect) return null;
+
+            var viewportH = Math.max(
+                window.innerHeight || 0,
+                document.documentElement ? (document.documentElement.clientHeight || 0) : 0
+            );
+            if (rect.bottom < -4) return null;
+            if (viewportH && rect.top > viewportH * 0.65) return null;
+
+            var viewportY = rect.top;
+            if (!isFinite(viewportY)) viewportY = 0;
+            if (viewportY < 0) viewportY = 0;
+            if (viewportH && viewportY > viewportH - 8) viewportY = Math.max(0, viewportH - 8);
+
+            return buildReadingAnchor(null, 0, target, viewportY);
         }
 
         function captureReadingAnchor() {
             if (!document.body) return null;
 
             var xs = getReadingSampleXs();
-            if (!xs.length) return null;
             var ys = getReadingSampleYs();
+            if (!xs.length) return buildScrollFallbackAnchor(ys.length ? ys[0] : 0);
 
             for (var i = 0; i < ys.length; i++) {
                 for (var j = 0; j < xs.length; j++) {
@@ -504,7 +580,7 @@
                 }
             }
 
-            return null;
+            return buildScrollFallbackAnchor(ys.length ? ys[0] : 0);
         }
 
         function createTextRange(anchor) {
@@ -592,7 +668,24 @@
             if (!anchor) return false;
 
             var rect = getAnchorRect(anchor);
-            if (!rect) return false;
+            if (!rect) {
+                var fallbackX = isFinite(anchor.scrollX) ? anchor.scrollX : getScrollX();
+                var fallbackY = isFinite(anchor.scrollY) ? anchor.scrollY : getScrollY();
+                if (fallbackY < 0) fallbackY = 0;
+
+                beginRestoreGuard();
+                try {
+                    window.scrollTo({ left: fallbackX, top: fallbackY, behavior: 'auto' });
+                    return true;
+                } catch (eRF0) {
+                    try {
+                        window.scrollTo(fallbackX, fallbackY);
+                        return true;
+                    } catch (eRF1) {
+                        return false;
+                    }
+                }
+            }
 
             var top = rect.top;
             var targetY = typeof anchor.viewportY === 'number' ? anchor.viewportY : 0;
@@ -657,10 +750,29 @@
             });
         }
 
-        function runWithPreservedReadingPosition(action) {
+        function startOverlaySession(anchor) {
+            overlaySessionAnchor = anchor || null;
+            overlaySessionDirty = false;
+        }
+
+        function markOverlaySessionDirty() {
+            if (!overlaySessionAnchor) return;
+            overlaySessionDirty = true;
+        }
+
+        function clearOverlaySession() {
+            overlaySessionAnchor = null;
+            overlaySessionDirty = false;
+        }
+
+        function runWithPreservedReadingPosition(action, preferredAnchor) {
             if (typeof action !== 'function') return;
 
-            var anchor = captureReadingAnchor() || lastReadingAnchor;
+            var anchor = preferredAnchor || null;
+            if (!anchor && isOverlayMode() && !isCollapsed()) {
+                anchor = captureVisibleHashTargetAnchor();
+            }
+            if (!anchor) anchor = captureReadingAnchor() || lastReadingAnchor;
             action();
 
             if (anchor) {
@@ -1062,15 +1174,34 @@
         if (collapseBtn) {
             collapseBtn.addEventListener('click', function () {
                 var collapsed = sidebar.getAttribute('data-et-toc-state') === 'collapsed';
+                var overlayMode = isOverlayMode();
+                var anchor = null;
+
+                if (overlayMode) {
+                    if (collapsed) {
+                        anchor = captureReadingAnchor() || lastReadingAnchor;
+                        startOverlaySession(buildScrollFallbackAnchor(0));
+                    } else {
+                        anchor = (!overlaySessionDirty && overlaySessionAnchor)
+                            ? overlaySessionAnchor
+                            : (captureVisibleHashTargetAnchor() || captureReadingAnchor() || lastReadingAnchor);
+                    }
+                }
+
                 runWithPreservedReadingPosition(function () {
                     setCollapsed(!collapsed);
                     safeSet(KEY_TOC_STATE, sidebar.getAttribute('data-et-toc-state') || (!collapsed ? 'collapsed' : 'expanded'));
-                });
+                }, anchor);
+
+                if (overlayMode && !collapsed) {
+                    clearOverlaySession();
+                }
             });
         }
         if (sideBtn) {
             sideBtn.addEventListener('click', function () {
                 var side = sidebar.getAttribute('data-et-toc-side') || 'left';
+                if (isOverlayMode() && !isCollapsed()) markOverlaySessionDirty();
                 runWithPreservedReadingPosition(function () {
                     setSide(side === 'right' ? 'left' : 'right');
                     safeSet(KEY_TOC_SIDE, sidebar.getAttribute('data-et-toc-side') || (side === 'right' ? 'left' : 'right'));
@@ -1098,6 +1229,7 @@
                 // Sync sidebar highlight without changing layout (avoid reflow that may interfere with anchor jumps).
                 focusByTocId(h.slice(1));
             }
+            if (!isRestoringViewport && isOverlayMode() && !isCollapsed()) markOverlaySessionDirty();
             scheduleDelayedBaselineAnchorCapture(60);
         }
         window.addEventListener('hashchange', onHash);
@@ -1112,10 +1244,12 @@
 
         // Keep the active TOC item in sync with reading position.
         addWindowListener('scroll', function () {
+            if (!isRestoringViewport && isOverlayMode() && !isCollapsed()) markOverlaySessionDirty();
             scheduleActiveUpdate();
             scheduleBaselineAnchorCapture();
         });
         addWindowListener('resize', function () {
+            if (!isRestoringViewport && isOverlayMode() && !isCollapsed()) markOverlaySessionDirty();
             basePaddingDirty = true;
             markTocDirty();
             if (!resizeSessionAnchor) {
