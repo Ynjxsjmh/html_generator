@@ -159,9 +159,9 @@ def epub_to_html(epub_path, html_path):
     toc_style = f'\n<style id="{TOC_STYLE_ID}">\n{toc_sidebar_css}\n</style>\n'
     toc_sidebar = (
         '\n'
-        '<aside id="et-toc-sidebar" data-et-toc-side="left" data-et-toc-state="expanded">\n'
+        '<aside id="et-toc-sidebar" data-et-toc-side="left" data-et-toc-state="collapsed" data-et-toc-ready="0">\n'
         '  <div class="et-toc-header">\n'
-        '    <button type="button" id="et-toc-collapse-btn" class="et-toc-btn et-toc-collapse-btn">收起</button>\n'
+        '    <button type="button" id="et-toc-collapse-btn" class="et-toc-btn et-toc-collapse-btn">目录</button>\n'
         '    <button type="button" id="et-toc-side-btn" class="et-toc-btn et-toc-side-btn">右侧</button>\n'
         '    <button type="button" id="et-toc-highlight-btn" class="et-toc-btn et-toc-highlight-btn">禁用</button>\n'
         '  </div>\n'
