@@ -156,38 +156,24 @@ python -m pip install -r .\requirements.txt
 
 注意：这个仓库在 Hugging Face 上显示总大小约 4.6 GB，是因为还包含 ONNX/OpenVINO 等导出文件；正常用 `SentenceTransformer(...)` 只会拉取运行所需的文件，不会把这些全部下下来。
 
-默认缓存位置由 Hugging Face Hub 决定，通常在（Windows）：
-- `C:\Users\<你>\.cache\huggingface\hub`
+这个项目现在默认会把 SentenceTransformer 模型下载到当前项目目录下的：
+- `.\model`
 
-你也可以运行下面这句打印真实缓存目录（需要安装依赖后）：
+第一次运行时，如果 `.\model` 里还没有默认模型，程序会自动下载到这里；以后也会继续优先使用这个项目内目录。
+
+你也可以运行下面这句查看项目默认模型目录：
 
 ```powershell
-python -c "from huggingface_hub.constants import HF_HUB_CACHE; print(HF_HUB_CACHE)"
+python -c "from et_sentence_align import DEFAULT_MODEL_CACHE_DIR; print(DEFAULT_MODEL_CACHE_DIR)"
 ```
 
-### 预下载 + 指定本地加载路径（仍然只跑 `python main.py`）
+### 预下载到项目目录
 
-1) 先把模型下载到本地目录（推荐用 Hugging Face CLI，并排除 onnx/openvino）：
+如果你想提前把模型下载好，可以手动放到 `.\model`：
 
 ```powershell
 python -m pip install -U huggingface_hub
-huggingface-cli download sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2 --local-dir D:\models\paraphrase-multilingual-MiniLM-L12-v2 --exclude "onnx/*" "openvino/*"
-```
-
-2) 设置环境变量，让 `main.py` 从本地目录加载（不再联网下载）：
-
-```powershell
-$env:ET_SENTENCE_ALIGN_MODEL = "D:\models\paraphrase-multilingual-MiniLM-L12-v2"
-python .\main.py
-```
-
-### 指定下载缓存目录（可选）
-
-如果你只是想把下载缓存放到某个盘（例如 D 盘），可以在运行前设置：
-
-```powershell
-$env:HF_HOME = "D:\hf"
-python .\main.py
+huggingface-cli download sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2 --local-dir .\model\sentence-transformers_paraphrase-multilingual-MiniLM-L12-v2 --exclude "onnx/*" "openvino/*"
 ```
 
 ## 注意事项

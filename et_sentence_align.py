@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import deque
+from pathlib import Path
 import re
 import sys
 import time
@@ -9,7 +10,31 @@ from typing import Iterable
 
 
 DEFAULT_MODEL_NAME = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+DEFAULT_MODEL_CACHE_DIR = Path(__file__).resolve().parent / "model"
 _PAIR_PREFIX = "et-pair-"
+
+
+def _load_sentence_transformer():
+    try:
+        from sentence_transformers import SentenceTransformer
+    except ImportError as exc:
+        raise RuntimeError(
+            "Missing dependency: sentence-transformers. Run: pip install sentence-transformers"
+        ) from exc
+
+    DEFAULT_MODEL_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    model_dir = DEFAULT_MODEL_CACHE_DIR / DEFAULT_MODEL_NAME.replace("/", "_")
+    if model_dir.exists():
+        return SentenceTransformer(str(model_dir.resolve()), local_files_only=True)
+
+    return SentenceTransformer(DEFAULT_MODEL_NAME, cache_folder=str(DEFAULT_MODEL_CACHE_DIR))
+
+
+def describe_model_loading() -> str:
+    model_dir = DEFAULT_MODEL_CACHE_DIR / DEFAULT_MODEL_NAME.replace("/", "_")
+    if model_dir.exists():
+        return f"project model dir: {model_dir.resolve()}"
+    return f"downloading {DEFAULT_MODEL_NAME} into project model dir: {DEFAULT_MODEL_CACHE_DIR}"
 
 
 def split_sentences(text: str) -> list[str]:
@@ -104,7 +129,6 @@ def align_sentence_groups(
     tr_sentences: list[str],
     *,
     model=None,
-    model_name: str = DEFAULT_MODEL_NAME,
     max_group: int = 3,
     merge_penalty: float = 0.05,
     skip_penalty: float = 0.60,
@@ -128,13 +152,7 @@ def align_sentence_groups(
         raise RuntimeError("Missing dependency: numpy. Install sentence-transformers (it brings numpy).") from exc
 
     if model is None:
-        try:
-            from sentence_transformers import SentenceTransformer
-        except ImportError as exc:
-            raise RuntimeError(
-                "Missing dependency: sentence-transformers. Run: pip install sentence-transformers"
-            ) from exc
-        model = SentenceTransformer(model_name)
+        model = _load_sentence_transformer()
 
     # Encode both sides in one batch (better throughput).
     all_sents = src_sentences + tr_sentences
@@ -378,7 +396,6 @@ def _fill_single_index_mapping(mapping: list[list[int]], target_count: int) -> l
 def align_et_pairs_in_soup(
     soup,
     *,
-    model_name: str = DEFAULT_MODEL_NAME,
     max_group: int = 1,
     merge_penalty: float = 0.05,
     skip_penalty: float = 0.60,
@@ -444,15 +461,8 @@ def align_et_pairs_in_soup(
 
     # Lazily load the embedding model once per document.
     if show_progress:
-        print(f"Loading SentenceTransformer model: {model_name}", file=sys.stderr)
-    try:
-        from sentence_transformers import SentenceTransformer
-    except ImportError as exc:
-        raise RuntimeError(
-            "Missing dependency: sentence-transformers. Run: pip install sentence-transformers"
-        ) from exc
-
-    model = SentenceTransformer(model_name)
+        print(f"Loading SentenceTransformer model: {describe_model_loading()}", file=sys.stderr)
+    model = _load_sentence_transformer()
 
     last_draw = 0.0
 

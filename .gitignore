@@ -12,3 +12,4 @@
 *.xml
 *.epub
 __pycache__
+model
