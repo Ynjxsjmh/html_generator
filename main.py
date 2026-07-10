@@ -40,7 +40,10 @@ def make_toc(book: epub.EpubBook, toc: list, href2id: dict, level=0):
 
 def process_toc_link(book: epub.EpubBook, href2id: dict, link: epub.Link):
     href, _, anchor = link.href.partition('#')
-    item_id = href2id[href]
+    item_id = href2id.get(href, None)
+    if item_id is None:
+        print(f"Couldn't find {link.href} in all hrefs")
+        return ""
     section = book.get_item_with_id(item_id)
     soup = BeautifulSoup(section.content, "html.parser")
     anchor_element = soup.find(id=f"{anchor}")
@@ -137,7 +140,7 @@ def epub_to_html(epub_path, html_path):
         item_type = item.get_type()
         item_name = item.get_name()
         if item_type == ebooklib.ITEM_IMAGE or item_type == ebooklib.ITEM_COVER:
-            if not item_name.lower().endswith(('.png', '.jpg', '.jpeg', '.tiff', '.bmp', '.gif')):
+            if not item_name.lower().endswith(('.png', '.jpg', '.jpeg', '.tiff', '.bmp', '.gif', '.svg')):
                 print(f'{item_name} seems not like image')
                 continue
             img_data = base64.b64encode(item.get_content()).decode("utf-8")
