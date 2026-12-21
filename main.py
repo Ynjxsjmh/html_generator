@@ -259,10 +259,12 @@ def epub_to_html(epub_path, html_path):
         + "\n</head>\n"
         "<body>\n"
         + toc_sidebar
+        + '<main id="et-reader">\n'
         + toc_top
         + "\n"
         + book_content
         + "\n"
+        + "</main>\n"
         + js_content
         + toc_script
         + "\n</body>\n"
